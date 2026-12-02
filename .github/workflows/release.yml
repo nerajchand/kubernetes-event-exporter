@@ -1,47 +1,118 @@
-name: Publish Docker image
+name: Release
+
+# On merge to the default branch: test, compute the next semver, push the
+# Docker image to GHCR, then create the git tag + GitHub Release.
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main, master]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  push_to_registries:
-    name: Push Docker image to multiple registries
+  test:
+    if: |
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      !contains(github.event.head_commit.message, '[ci skip]') &&
+      !contains(github.event.head_commit.message, '[no ci]') &&
+      !contains(github.event.head_commit.message, '[skip actions]')
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       packages: write
-      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check out the repo
-        uses: actions/checkout@v3
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v2
+      - name: Determine next version
+        id: release
+        run: |
+          set -euo pipefail
+          git fetch --tags --prune
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
+          LAST_TAG=$(git describe --tags --match "v[0-9]*" --abbrev=0 2>/dev/null || echo "v0.0.0")
+          echo "Last tag: $LAST_TAG"
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LAST_TAG#v}"
+          MAJOR=${MAJOR:-0}; MINOR=${MINOR:-0}; PATCH=${PATCH:-0}
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@f054a8b539a109f9f41c372932f1ae047eff08c9
+          COMMIT_MSG=$(git log -1 --pretty=%B "$GITHUB_SHA")
+
+          # 1. PR labels (major / minor / patch) on the merged PR
+          BUMP=""
+          PR_NUMBER=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' || true)
+          if [ -n "$PR_NUMBER" ]; then
+            LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER" --jq '.labels[].name' | tr '[:upper:]' '[:lower:]' || true)
+            echo "PR #$PR_NUMBER labels: $LABELS"
+            if   grep -qx 'major' <<< "$LABELS"; then BUMP=major
+            elif grep -qx 'minor' <<< "$LABELS"; then BUMP=minor
+            elif grep -qx 'patch' <<< "$LABELS"; then BUMP=patch
+            fi
+          fi
+
+          # 2. Conventional commits fallback, default patch
+          if [ -z "$BUMP" ]; then
+            if   grep -qE 'BREAKING[ _-]CHANGE|^[a-z]+(\(.+\))?!:' <<< "$COMMIT_MSG"; then BUMP=major
+            elif grep -qE '^feat(\(|:)' <<< "$COMMIT_MSG"; then BUMP=minor
+            else BUMP=patch
+            fi
+          fi
+          echo "Bump: $BUMP"
+
+          case $BUMP in
+            major) MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR+1)); PATCH=0 ;;
+            *)     PATCH=$((PATCH+1)) ;;
+          esac
+
+          echo "version=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "minor=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
+          echo "major=${MAJOR}" >> "$GITHUB_OUTPUT"
+
+      - name: Set lowercase image name
+        id: vars
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
-        with:
-          images: |
-            ghcr.io/${{ github.repository }}
-
-      - name: Build and push Docker images
-        uses: docker/build-push-action@v3
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ steps.release.outputs.version }}
+            ${{ steps.vars.outputs.image }}:${{ steps.release.outputs.minor }}
+            ${{ steps.vars.outputs.image }}:${{ steps.release.outputs.major }}
+            ${{ steps.vars.outputs.image }}:latest
           build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
+            VERSION=v${{ steps.release.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create tag and GitHub Release
+        run: |
+          TAG="v${{ steps.release.outputs.version }}"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            --latest
