@@ -1,7 +1,7 @@
 FROM golang:1.26-bookworm AS builder
 
 ARG VERSION
-ENV PKG github.com/resmoio/kubernetes-event-exporter/pkg
+ENV PKG github.com/nerajchand/kubernetes-event-exporter/pkg
 
 ADD . /app
 WORKDIR /app
