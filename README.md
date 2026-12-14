@@ -522,3 +522,11 @@ receivers:
         foo: bar
       url: http://127.0.0.1:3100/loki/api/v1/push
 ```
+
+## CI Discord notifications (fork)
+GitHub Actions posts a Discord embed (✅/❌, code block summary, linked PR, branch, commit and a link
+to the run) for PR build/test results and for releases on `main`. Setup: Discord channel → Edit
+Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL, then GitHub → Settings →
+Secrets and variables → Actions → new repository secret `DISCORD_WEBHOOK_URL` (the full URL; it
+already contains the id and token). If unset the step is skipped and CI is unaffected.
+Script: `.github/scripts/notify-discord.sh` (`DRY_RUN=1` prints the payload).
