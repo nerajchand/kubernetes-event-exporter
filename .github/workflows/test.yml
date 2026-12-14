@@ -39,3 +39,31 @@ jobs:
           build-args: VERSION=pr-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  notify:
+    name: Notify Discord
+    # PR checks only. On main this workflow is called by release.yml, which reports its own result.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [test, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Summarise
+        run: |
+          {
+            echo "Build and Test: ${{ needs.test.result }}"
+            echo "Docker build:   ${{ needs.docker.result }}"
+          } > detail.txt
+      - name: Notify
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: Build & test
+          STATUS: ${{ (needs.test.result == 'success' && needs.docker.result == 'success') && 'success' || 'failure' }}
+          DETAIL_FILE: detail.txt
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/notify-discord.sh

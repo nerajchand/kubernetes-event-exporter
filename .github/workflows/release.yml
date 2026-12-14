@@ -23,6 +23,10 @@ jobs:
   release:
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.release.outputs.skip }}
+      version: ${{ steps.release.outputs.version }}
+      image: ${{ steps.vars.outputs.image }}
     permissions:
       contents: write
       packages: write
@@ -133,3 +137,40 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             --latest
+
+  notify:
+    name: Notify Discord
+    # Report tests-failed or release pass/fail. Silent when skipped (skip-ci commit,
+    # or the commit was already released).
+    if: ${{ !cancelled() && needs.test.result != 'skipped' && needs.release.outputs.skip != 'true' }}
+    needs: [test, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Summarise
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          IMAGE: ${{ needs.release.outputs.image }}
+        run: |
+          {
+            echo "Test:    ${{ needs.test.result }}"
+            echo "Release: ${{ needs.release.result }}"
+            if [ "${{ needs.release.result }}" = "success" ]; then
+              echo "Tag:     v${VERSION}"
+              echo "Image:   ${IMAGE}:${VERSION}"
+            fi
+          } > detail.txt
+      - name: Notify
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ needs.release.result == 'success' && format('Release v{0}', needs.release.outputs.version) || 'Release' }}
+          OK_WORD: published
+          STATUS: ${{ (needs.test.result == 'success' && needs.release.result == 'success') && 'success' || 'failure' }}
+          DETAIL_FILE: detail.txt
+          EXTRA_NAME: ${{ needs.release.result == 'success' && '🚀 Release' || '' }}
+          EXTRA_VALUE: ${{ format('[v{0}]({1}/{2}/releases/tag/v{0})', needs.release.outputs.version, github.server_url, github.repository) }}
+        run: .github/scripts/notify-discord.sh
